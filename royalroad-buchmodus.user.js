@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Royal Road Buchmodus
 // @namespace    rr-buchmodus
-// @version      3.0
+// @version      3.1
 // @description  Liest Royal-Road-Kapitel und Patreon-Kapitel wie ein Buch: umblättern, Doppelseite, Serifenschrift, Sepia/Dunkel, Bilder, nahtlos ins nächste Kapitel, Lesestand.
 // @match        https://www.royalroad.com/fiction/*/chapter/*
 // @match        https://royalroad.com/fiction/*/chapter/*
@@ -240,12 +240,30 @@
             .then(l => l.filter(x => sameSeries(x.title, title)).reverse())) };
       }
 
-      const load = url => {
+      // Kapiteltext aus der angezeigten Seite (Patreon baut sie erst nach dem Laden auf, daher kurz warten)
+      const domText = async () => {
+        const best = () => {
+          let el = document.querySelector('[data-tag="post-content"]'), n = 0;
+          if (!el) document.querySelectorAll('main div, article div, #__next div, #renderPageContentWrapper div').forEach(d => {
+            const k = [...d.children].filter(c => c.tagName === 'P').length; if (k > n) { n = k; el = d; } });
+          return el && (n >= 5 || el.matches('[data-tag="post-content"]')) ? el : null;
+        };
+        for (let i = 0; i < 40; i++) {
+          const el = best();
+          if (el && txt(el).length > 300) return el.innerHTML;
+          await new Promise(r => setTimeout(r, 250));
+        }
+        return null;
+      };
+
+      // pageHtml: Text aus der Seite, falls die Schnittstelle ihn nicht liefert (z. B. ohne Anmeldung abgefragt)
+      const load = (url, pageHtml) => {
         const id = postId(url);
-        return !id ? Promise.resolve(null) : once('post:' + id, async () => {
+        return !id ? Promise.resolve(null) : once('post:' + id + (pageHtml ? ':dom' : ''), async () => {
           const j = await api(`posts/${id}?${FIELDS}`), a = j.data.attributes, inc = j.included || [];
-          if (!a.current_user_can_view) return null;
-          const html = a.content || pm(tryDo(() => JSON.parse(a.content_json_string), null));
+          const apiHtml = a.current_user_can_view ? a.content || pm(tryDo(() => JSON.parse(a.content_json_string), null)) : '';
+          const html = apiHtml && txt(new DOMParser().parseFromString(apiHtml, 'text/html').body) ? apiHtml : pageHtml;
+          if (!html) return null;
           const el = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html').body.firstChild;
           if (!txt(el)) return null; // kein Text, z. B. reiner Bild- oder Video-Post
           const campaignId = ((j.data.relationships || {}).campaign || {}).data?.id;
@@ -261,7 +279,13 @@
             before: [], body: cleanClone(el, false, [], postUrl), after: [], id, seriesKey: ser.key, toc: list };
         });
       };
-      return { init: () => load(location.href), load: url => load(url).then(d => d || Promise.reject('kein Kapitel')), prefetch: url => load(url).catch(() => {}) };
+      return {
+        // erst die Schnittstelle, sonst den Text aus der angezeigten Seite
+        init: async () => (await load(location.href)) || (postId(location.href) && load(location.href, await domText())) || null,
+        load: url => load(url).then(d => d || Promise.reject('kein Kapitel')), // ohne Text: Notlösung lädt die Seite klassisch
+        prefetch: url => load(url).catch(() => {}),
+        isPost: () => !!postId(location.href),
+      };
     })();
 
     const SITE = /(^|\.)patreon\.com$/.test(location.hostname) || document.documentElement.dataset.rrSite === 'patreon' ? 'patreon' : 'royalroad';
@@ -405,6 +429,7 @@
       ['mode', '', '', 'Blättern / Scrollen (M)'], ['spread', '▯▯', '▯▯', 'Doppelseite (D)'], ['fs', '⛶', '⛶', 'Vollbild (V)'],
       ['nextch', 'Kap. ›', '›', 'Nächstes Kapitel (N)'], ['toc', '☰ Inhalt', '☰', 'Inhaltsverzeichnis (I)'], ['help', '?', '?', 'Tastenkürzel'], ['close', '✕', '✕', 'Schließen (Esc)']];
 
+    let dockStyle = null;
     let host, root, $, btn, wrap, reader, bar, foot, viewport, clip, pages, pullEl;
     let page = 0, pageCount = 1, step = 1, isOpen = false, loading = false, closing = false;
 
@@ -515,7 +540,7 @@
         }, 140);
       }, { passive: true });
 
-      const st = make('style');
+      const st = dockStyle = make('style');
       st.textContent = `html.rr-dock { overflow-y: auto !important; overflow-x: hidden !important; height: auto !important; }
         html.rr-dock body { margin: 0 !important; padding: 0 !important; overflow: visible !important; height: auto !important; min-height: 0 !important; transform: none !important; }
         html.rr-dock body > *:not(#rr-buchmodus) { display: none !important; }`;
@@ -797,25 +822,36 @@
     const fab = make('button');
     fab.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483646;padding:10px 14px;font:600 14px system-ui,sans-serif;' +
       'color:#3b2f22;background:#f4ecd8;border:1px solid #d8c8a4;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer;' +
-      'max-width:min(80vw,380px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+      'max-width:min(80vw,380px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none;'; // erst zeigen, wenn klar ist, was er anzeigt
     fab.addEventListener('click', () => {
       if (cur) { open(); if (fsOK && s.view === 'fs') enterFs(); }
       else if (fab.dataset.url) { flag('start'); location.href = fab.dataset.url; }
     });
+    if (SITE === 'patreon') Object.assign(fab.style, { right: 'auto', left: '50%', transform: 'translateX(-50%)' }); // unten rechts sitzt Patreons Sammlungsfenster
     document.body.appendChild(fab);
     async function refresh() {
       startUrl = location.href;
-      cur = await tryDo(() => site.init(), Promise.resolve(null)).catch(() => null);
+      let problem = '';
+      cur = await tryDo(() => site.init(), Promise.resolve(null)).catch(e => { problem = 'Patreon-Daten nicht geladen (' + e + ')'; return null; });
+      // Hinweis auf Kapitelseiten, wenn es nicht geklappt hat – damit man sieht, woran es liegt
+      if (!cur && !problem && SITE === 'patreon' && site.isPost() && /\b(chapter|ch\.?|kapitel)\s*\d+/i.test(document.title)) problem = 'kein Kapiteltext gefunden (gesperrt?)';
       const resume = !cur && SITE === 'patreon' ? progress.latest() : null;
-      fab.textContent = cur ? '📖 Buchmodus' : resume ? '📖 Weiterlesen: ' + resume.title : '';
-      fab.title = cur ? 'Buchmodus öffnen (B)' : resume ? resume.title : '';
-      fab.dataset.url = resume ? resume.url : '';
-      fab.style.display = cur || resume ? '' : 'none';
+      fab.textContent = cur ? '📖 Buchmodus' : problem ? '⚠︎ Buchmodus: ' + problem : resume ? '📖 Weiterlesen: ' + resume.title : '';
+      fab.title = cur ? 'Buchmodus öffnen (B)' : problem || (resume ? resume.title : '');
+      fab.dataset.url = !problem && resume ? resume.url : '';
+      fab.style.display = cur || problem || resume ? '' : 'none';
     }
     await refresh();
-    if (SITE === 'patreon') { // Patreon wechselt Seiten ohne Neuladen
+    if (SITE === 'patreon') {
       let href = location.href;
-      setInterval(() => { if (!isOpen && !loading && location.href !== href) { href = location.href; refresh(); } }, 1000);
+      setInterval(() => {
+        // Patreon baut die Seite nach dem Laden neu auf und entfernt dabei fremde Elemente: wieder einsetzen
+        if (!fab.isConnected) document.body.appendChild(fab);
+        if (host && !host.isConnected) document.body.appendChild(host);
+        if (dockStyle && !dockStyle.isConnected) document.head.appendChild(dockStyle);
+        // Patreon wechselt Seiten ohne Neuladen
+        if (!isOpen && !loading && location.href !== href) { href = location.href; refresh(); }
+      }, 1000);
     }
 
     const at = flag();
