@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         Royal Road Buchmodus
 // @namespace    rr-buchmodus
-// @version      2.3
-// @description  Liest Royal-Road-Kapitel wie ein Buch: umblättern, Doppelseite, Serifenschrift, Sepia/Dunkel, Bilder, nahtlos ins nächste Kapitel, Weiterlesen auf anderen Geräten.
+// @version      3.0
+// @description  Liest Royal-Road-Kapitel und Patreon-Kapitel wie ein Buch: umblättern, Doppelseite, Serifenschrift, Sepia/Dunkel, Bilder, nahtlos ins nächste Kapitel, Lesestand.
 // @match        https://www.royalroad.com/fiction/*/chapter/*
 // @match        https://royalroad.com/fiction/*/chapter/*
+// @match        https://www.patreon.com/*
 // @homepageURL  https://github.com/Intertwined4/Royal-Road-als-Buch
 // @updateURL    https://raw.githubusercontent.com/Intertwined4/Royal-Road-als-Buch/main/royalroad-buchmodus.user.js
 // @downloadURL  https://raw.githubusercontent.com/Intertwined4/Royal-Road-als-Buch/main/royalroad-buchmodus.user.js
@@ -26,7 +27,7 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(main, 0), { once: true });
   else main();
 
-  function main() {
+  async function main() {
 
     // ===== Einstellungen =====================================================
     const STORE = 'rrBook.settings', FLAG = 'rrBook.openAt';
@@ -153,21 +154,119 @@
       };
     }
 
-    const startUrl = location.href;
-    let cur = extract(document, true, startUrl);
-    if (!cur) return;
-
-    // Kapitel im Hintergrund laden (in Firefox-Content-Scripts über den Seiten-Fetch)
+    // Seiten im Hintergrund laden (in Firefox-Content-Scripts über den Seiten-Fetch)
     const pageFetch = typeof content === 'object' && content && typeof content.fetch === 'function' ? content.fetch.bind(content) : window.fetch.bind(window);
     const cache = new Map();
-    const fetchChapter = url => {
-      if (!cache.has(url)) {
-        const p = pageFetch(url, { credentials: 'include' }).then(r => r.ok ? r.text() : Promise.reject(r.status));
-        p.catch(() => cache.delete(url));
-        cache.set(url, p);
-      }
-      return cache.get(url);
+    const once = (key, f) => { if (!cache.has(key)) { const p = f(); p.catch(() => cache.delete(key)); cache.set(key, p); } return cache.get(key); };
+
+    // ===== Royal Road: Kapitel aus der Seite, Reihenfolge über die Kapitel-Links ======
+    const fetchHtml = url => once(url, () => pageFetch(url, { credentials: 'include' }).then(r => r.ok ? r.text() : Promise.reject(r.status)));
+    const royalroad = {
+      init: async () => extract(document, true, location.href),
+      load: async url => extract(new DOMParser().parseFromString(await fetchHtml(url), 'text/html'), false, url),
+      prefetch: url => fetchHtml(url).catch(() => {}),
     };
+
+    // ===== Patreon: Kapitel über Patreons Daten-Schnittstelle, Lesestand im Browser ===
+    const PROG = 'rrBook.progress';
+    const progress = {
+      all: () => tryDo(() => JSON.parse(localStorage.getItem(PROG) || '{}'), {}),
+      get: key => progress.all()[key] || { read: [] },
+      put(key, f) { const a = progress.all(); a[key] = f(a[key] || { read: [] }); tryDo(() => localStorage.setItem(PROG, JSON.stringify(a))); },
+      // Wo weiterlesen? Das zuletzt geöffnete Kapitel – oder das danach, wenn es schon fertig gelesen ist
+      latest() {
+        const p = Object.values(progress.all()).sort((x, y) => (y.t || 0) - (x.t || 0))[0];
+        if (!p || !p.url) return null;
+        return p.read.includes(p.id) && p.nextUrl ? { url: p.nextUrl, title: p.nextTitle } : { url: p.url, title: p.title };
+      },
+    };
+    const visit = d => d.seriesKey && progress.put(d.seriesKey, p => Object.assign(p, { id: d.id, url: d.url, title: d.chapTitle,
+      series: d.ficTitle, nextUrl: d.nextUrl, nextTitle: d.nextTitle, t: Date.now() }));
+    const markRead = d => d.seriesKey && progress.put(d.seriesKey, p => { if (!p.read.includes(d.id)) p.read.push(d.id); return p; });
+
+    const patreon = (() => {
+      const postId = u => (String(u || '').match(/\/posts\/(?:[^/?#]*-)?(\d+)(?:[/?#]|$)/) || [])[1] || null;
+      const api = path => pageFetch(location.origin + '/api/' + path, { credentials: 'include', headers: { Accept: 'application/vnd.api+json' } })
+        .then(r => r.ok ? r.json() : Promise.reject(r.status));
+      const FIELDS = 'fields[post]=title,content,content_json_string,url,published_at,current_user_can_view,post_type' +
+        '&include=campaign,collections&fields[campaign]=name,vanity&fields[collection]=title,num_posts';
+
+      // Neuere Posts speichern den Text im Format des Patreon-Editors (Absatz-Bausteine) statt als HTML
+      const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      const MARK = { bold: 'strong', strong: 'strong', italic: 'em', em: 'em', underline: 'u', strike: 's', code: 'code' };
+      const pm = n => {
+        if (!n) return '';
+        if (Array.isArray(n)) return n.map(pm).join('');
+        const a = n.attrs || {}, kids = pm(n.content);
+        switch (n.type) {
+          case 'text': return (n.marks || []).reduce((t, m) => m.type === 'link' && m.attrs && m.attrs.href ? `<a href="${esc(m.attrs.href)}">${t}</a>`
+            : MARK[m.type] ? `<${MARK[m.type]}>${t}</${MARK[m.type]}>` : t, esc(n.text || ''));
+          case 'paragraph': return `<p${/^(center|right)$/.test(a.textAlign) ? ` style="text-align:${a.textAlign}"` : ''}>${kids}</p>`;
+          case 'heading': { const l = Math.min(4, Math.max(2, +a.level || 2)); return `<h${l}>${kids}</h${l}>`; }
+          case 'hardBreak': return '<br>';
+          case 'horizontalRule': return '<hr>';
+          case 'blockquote': return `<blockquote>${kids}</blockquote>`;
+          case 'bulletList': return `<ul>${kids}</ul>`;
+          case 'orderedList': return `<ol>${kids}</ol>`;
+          case 'listItem': return `<li>${kids}</li>`;
+          case 'image': return a.src ? `<p><img src="${esc(a.src)}" alt="${esc(a.alt || '')}"></p>` : '';
+          default: return kids;
+        }
+      };
+
+      // Kapitelliste: aus der Sammlung des Autors, sonst alle Posts mit gleichem Titelanfang („Spark – Chapter …“)
+      const KW = /\b(?:chapter|chap\.?|ch\.?|kapitel|part|episode|ep\.?)\s*\d+|#\s*\d+/i;
+      const prefix = t => (KW.test(t) ? t.slice(0, t.search(KW)) : (t.match(/^(.*?)\d/) || ['', ''])[1]).replace(/[\s\-–—:|·,([]+$/, '').trim();
+      const sameSeries = (a, b) => prefix(a).toLowerCase() === prefix(b).toLowerCase() && KW.test(a) === KW.test(b);
+      async function fetchList(query, maxPages) {
+        const out = [];
+        let path = `posts?${query}&fields[post]=title,url,published_at&page[count]=50&json-api-use-default-includes=false&include=[]`;
+        for (let i = 0; path && i < maxPages; i++) {
+          const j = await api(path);
+          (j.data || []).forEach(d => out.push({ id: d.id, url: d.attributes.url, title: d.attributes.title || '', date: d.attributes.published_at || '' }));
+          const nx = j.links && j.links.next;
+          path = nx ? nx.replace(/^https?:\/\/[^/]+\/api\//, '') : null;
+        }
+        return out;
+      }
+      function series(id, title, campaignId, collection) {
+        if (collection) return { key: 'c' + collection.id, title: collection.attributes.title || '',
+          list: once('list:c' + collection.id, () => fetchList(`filter[campaign_id]=${campaignId}&filter[collection_id]=${collection.id}&sort=collection_order`, 20)
+            .then(l => (l.length > 1 && l[0].date > l[l.length - 1].date ? l.reverse() : l))) };
+        const pre = prefix(title);
+        if (!pre && !KW.test(title)) return { key: 'p' + id, title: '', list: Promise.resolve([]) };
+        return { key: 'p' + campaignId + ':' + pre.toLowerCase(), title: pre,
+          list: once('list:p' + campaignId + pre, () => fetchList(`filter[campaign_id]=${campaignId}&filter[contains_exclusive_posts]=true&sort=-published_at`, 12)
+            .then(l => l.filter(x => sameSeries(x.title, title)).reverse())) };
+      }
+
+      const load = url => {
+        const id = postId(url);
+        return !id ? Promise.resolve(null) : once('post:' + id, async () => {
+          const j = await api(`posts/${id}?${FIELDS}`), a = j.data.attributes, inc = j.included || [];
+          if (!a.current_user_can_view) return null;
+          const html = a.content || pm(tryDo(() => JSON.parse(a.content_json_string), null));
+          const el = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html').body.firstChild;
+          if (!txt(el)) return null; // kein Text, z. B. reiner Bild- oder Video-Post
+          const campaignId = ((j.data.relationships || {}).campaign || {}).data?.id;
+          const campaign = inc.find(x => x.type === 'campaign');
+          const collection = inc.filter(x => x.type === 'collection').sort((x, y) => (y.attributes.num_posts || 0) - (x.attributes.num_posts || 0))[0];
+          const ser = series(id, a.title || '', campaignId, collection);
+          const list = await ser.list.catch(() => []), i = list.findIndex(x => x.id === id);
+          const nb = k => (i >= 0 && list[i + k]) || null;
+          const postUrl = new URL(a.url || url, location.origin).href;
+          return { url: postUrl, docTitle: (a.title || '') + ' | Patreon', chapTitle: a.title || '',
+            ficTitle: ser.title || (campaign && campaign.attributes.name) || '',
+            nextUrl: nb(1) && nb(1).url, nextTitle: nb(1) && nb(1).title, prevUrl: nb(-1) && nb(-1).url,
+            before: [], body: cleanClone(el, false, [], postUrl), after: [], id, seriesKey: ser.key, toc: list };
+        });
+      };
+      return { init: () => load(location.href), load: url => load(url).then(d => d || Promise.reject('kein Kapitel')), prefetch: url => load(url).catch(() => {}) };
+    })();
+
+    const SITE = /(^|\.)patreon\.com$/.test(location.hostname) || document.documentElement.dataset.rrSite === 'patreon' ? 'patreon' : 'royalroad';
+    const site = SITE === 'patreon' ? patreon : royalroad;
+    let startUrl = location.href, cur = null, rendered = null;
 
     // ===== Vollbild ==========================================================
     const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
@@ -207,7 +306,17 @@
     .help { position: absolute; right: 16px; top: 52px; display: none; background: var(--btn); border: 1px solid var(--line);
       border-radius: 8px; padding: 12px 16px; line-height: 1.7; color: var(--fg); }
     .help.show { display: block; }
-    .help kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+    .tocp { position: absolute; right: 16px; top: 52px; bottom: 48px; width: min(420px, calc(100% - 32px)); z-index: 6; display: none;
+    flex-direction: column; overflow: auto; background: var(--btn); border: 1px solid var(--line); border-radius: 10px; padding: 8px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+  .tocp.show { display: flex; }
+  .tocp .tt { font-weight: 600; padding: 6px 8px 8px; color: var(--fg); }
+  .tocp button { flex-shrink: 0; position: relative; text-align: left; border: 0; background: none; padding: 7px 8px 7px 28px; }
+  .tocp button:hover, .tocp button.cur { background: var(--bg); }
+  .tocp button.cur { font-weight: 600; }
+  .tocp button.done { color: var(--muted); }
+  .tocp button.done::before { content: "✓"; position: absolute; left: 9px; color: var(--accent); }
+  .help kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
     .toast { position: absolute; left: 50%; bottom: 54px; z-index: 5; display: flex; align-items: center; gap: 12px;
       max-width: min(560px, calc(100% - 32px)); padding: 10px 12px 10px 16px; background: var(--fg); color: var(--bg);
       border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.25); font-size: 14px;
@@ -282,7 +391,7 @@
       .reader.fs .bar { padding-left: 8px; }
       .titles, [data-a="help"], [data-a="spread"] { display: none !important; }
       .ctrls { width: 100%; flex-wrap: nowrap; justify-content: space-between; }
-      .ctrls button { min-width: 34px; padding: 7px 0; font-size: 15px; text-align: center; }
+      .ctrls button { min-width: 30px; padding: 7px 0; font-size: 15px; text-align: center; }
       .viewport { padding: 26px 22px 14px; }
       .foot { padding: 0 22px max(10px, env(safe-area-inset-bottom)); gap: 10px; }
       .help { left: 8px; right: 8px; top: 48px; font-size: 12px; }
@@ -294,7 +403,7 @@
     const BUTTONS = [['prevch', '‹ Kap.', '‹', 'Vorheriges Kapitel (P)'], ['smaller', 'A−', 'A−', 'Kleiner (−)'],
       ['bigger', 'A+', 'A+', 'Größer (+)'], ['font', 'Schrift', 'Aa', 'Schriftart (F)'], ['theme', 'Farbe', '◐', 'Farbe (T)'],
       ['mode', '', '', 'Blättern / Scrollen (M)'], ['spread', '▯▯', '▯▯', 'Doppelseite (D)'], ['fs', '⛶', '⛶', 'Vollbild (V)'],
-      ['nextch', 'Kap. ›', '›', 'Nächstes Kapitel (N)'], ['help', '?', '?', 'Tastenkürzel'], ['close', '✕', '✕', 'Schließen (Esc)']];
+      ['nextch', 'Kap. ›', '›', 'Nächstes Kapitel (N)'], ['toc', '☰ Inhalt', '☰', 'Inhaltsverzeichnis (I)'], ['help', '?', '?', 'Tastenkürzel'], ['close', '✕', '✕', 'Schließen (Esc)']];
 
     let host, root, $, btn, wrap, reader, bar, foot, viewport, clip, pages, pullEl;
     let page = 0, pageCount = 1, step = 1, isOpen = false, loading = false, closing = false;
@@ -312,13 +421,14 @@
             <div class="help">
               <kbd>→</kbd> <kbd>Leertaste</kbd> weiterblättern &nbsp; <kbd>←</kbd> zurück<br>
               Tippen rechts / links oder wischen: blättern · Mitte: Leisten ein/aus<br>
-              <kbd>N</kbd> / <kbd>P</kbd> nächstes / vorheriges Kapitel<br>
+              <kbd>N</kbd> / <kbd>P</kbd> nächstes / vorheriges Kapitel · <kbd>I</kbd> Inhaltsverzeichnis (Patreon)<br>
               <kbd>+</kbd> <kbd>−</kbd> Schriftgröße · <kbd>F</kbd> Schrift · <kbd>T</kbd> Farbe<br>
               Tablet/Handy: kräftig nach unten ziehen = zurück zum Rand oben<br>
               <kbd>M</kbd> Blättern/Scrollen · <kbd>D</kbd> Doppelseite · <kbd>V</kbd> Vollbild · <kbd>Esc</kbd> schließen<br>
               <kbd>B</kbd> auf der Kapitelseite: Buchmodus öffnen
             </div>
-            <div class="viewport"><div class="clip"><article class="pages"></article></div></div>
+            <div class="tocp"></div>
+          <div class="viewport"><div class="clip"><article class="pages"></article></div></div>
             <div class="lb"><img alt=""></div>
             <div class="toast" role="status"><span></span><button type="button"></button></div>
             <footer class="foot"><span class="pi">&nbsp;</span><div class="prog"><i></i></div><span class="pr">&nbsp;</span></footer>
@@ -432,6 +542,8 @@
       $('.titles span').textContent = d.ficTitle ? '  ·  ' + d.ficTitle : '';
       btn('prevch').disabled = !d.prevUrl;
       btn('nextch').disabled = !d.nextUrl;
+      btn('toc').style.display = d.toc && d.toc.length > 1 ? '' : 'none';
+      visit(d);
       const note = n => { const box = make('aside', 'note'); box.append(make('div', 'lbl', 'Anmerkung des Autors'), n.cloneNode(true)); return box; };
       const body = d.body.cloneNode(true); body.className = 'first';
       pages.lang = document.documentElement.lang || 'en';
@@ -521,7 +633,8 @@
       }
       $('.pr').textContent = left || '\u00a0';
       $('.prog i').style.width = (pct * 100).toFixed(1) + '%';
-      if (cur.nextUrl && pct > 0.6) fetchChapter(cur.nextUrl).catch(() => {}); // nächstes Kapitel vorladen
+      if (cur.nextUrl && pct > 0.6) site.prefetch(cur.nextUrl); // nächstes Kapitel vorladen
+      if (pct >= 0.999 && !cur.done) { cur.done = true; markRead(cur); } // Ende erreicht: als gelesen abhaken
     }
 
     function turn(dirn) {
@@ -544,16 +657,16 @@
       loading = true;
       $('.pr').textContent = 'lädt …';
       try {
-        const d = extract(new DOMParser().parseFromString(await fetchChapter(url), 'text/html'), false, url);
+        const d = await site.load(url);
         if (!d) throw new Error('kein Kapiteltext');
-        cur = d;
+        cur = rendered = d;
         tryDo(() => history.pushState({ rrBook: 1 }, '', url));
         if (d.docTitle) document.title = d.docTitle;
         render(d);
         layout(false);
         if (s.mode === 'scroll') { clip.scrollTop = at === 'end' ? clip.scrollHeight : 0; updateInfo(); }
         else go(at === 'end' ? pageCount - 1 : 0);
-        if (d.nextUrl) fetchChapter(d.nextUrl).catch(() => {});
+        if (d.nextUrl) site.prefetch(d.nextUrl);
       } catch (e) {
         flag(at); location.href = url; // Notlösung: klassisch neu laden
       } finally {
@@ -564,7 +677,19 @@
     function bars(how) {
       const hide = how === 'hide' || (how === 'toggle' && !bar.classList.contains('hidden'));
       bar.classList.toggle('hidden', hide); foot.classList.toggle('hidden', hide);
-      $('.help').classList.remove('show');
+      $('.help').classList.remove('show'); $('.tocp').classList.remove('show');
+    }
+
+    function showToc() {
+      const p = $('.tocp');
+      if (!cur.toc || cur.toc.length < 2 || !p.classList.toggle('show')) return;
+      const read = new Set(progress.get(cur.seriesKey).read);
+      p.replaceChildren(make('div', 'tt', cur.ficTitle || 'Kapitel'), ...cur.toc.map(c => {
+        const b = make('button', [c.id === cur.id && 'cur', read.has(c.id) && 'done'].filter(Boolean).join(' '), c.title);
+        b.onclick = () => { p.classList.remove('show'); if (c.id !== cur.id) loadChapter(c.url, 'start'); };
+        return b;
+      }));
+      const c = p.querySelector('.cur'); if (c) c.scrollIntoView({ block: 'center' });
     }
 
     function act(a) {
@@ -574,6 +699,7 @@
         case 'prevch': return loadChapter(cur.prevUrl, 'start');
         case 'nextch': return loadChapter(cur.nextUrl, 'start');
         case 'help': return $('.help').classList.toggle('show');
+        case 'toc': return showToc();
         case 'fs': s.view = fsEl() ? 'dock' : 'fs'; fsEl() ? exitFs() : enterFs(); return save();
         case 'bigger': s.size = Math.min(34, s.size + 1); break;
         case 'smaller': s.size = Math.max(13, s.size - 1); break;
@@ -586,7 +712,9 @@
     }
 
     function open(at) {
-      if (!host) { build(); render(cur); }
+      if (!cur) return;
+      if (!host) build();
+      if (rendered !== cur) { render(cur); rendered = cur; }
       isOpen = s.open = true; save();
       applyView();
       if (isDock()) window.scrollTo(0, 0);
@@ -641,12 +769,12 @@
 
     // ===== Tastatur ==========================================================
     const lastKey = {};
-    const KEYS = { n: 'nextch', p: 'prevch', v: 'fs', '+': 'bigger', '=': 'bigger', '-': 'smaller', f: 'font', t: 'theme', m: 'mode', d: 'spread', '?': 'help' };
+    const KEYS = { i: 'toc', n: 'nextch', p: 'prevch', v: 'fs', '+': 'bigger', '=': 'bigger', '-': 'smaller', f: 'font', t: 'theme', m: 'mode', d: 'spread', '?': 'help' };
     // Gibt true zurück, wenn die Taste dem Buchmodus gehört; ausgeführt wird nur beim Drücken
     keyHandler = e => {
       const t = e.target, k = e.key || '', down = e.type === 'keydown';
       if (e.ctrlKey || e.metaKey || e.altKey || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) return false;
-      if (!isOpen) { if (k.toLowerCase() !== 'b') return false; if (down) open(); return true; }
+      if (!isOpen) { if (k.toLowerCase() !== 'b' || !cur) return false; if (down) open(); return true; }
       const lb = $('.lb.show');
       if (lb) { if (!['Escape', ' ', 'Enter'].includes(k)) return false; if (down) lb.classList.remove('show'); return true; }
       const paged = s.mode === 'paged';
@@ -664,15 +792,33 @@
       return true;
     };
 
-    // ===== Startknopf auf der Kapitelseite ===================================
-    const fab = make('button', '', '📖 Buchmodus');
-    fab.title = 'Buchmodus öffnen (B)';
+    // ===== Startknopf ===========================================================
+    // Auf einer Kapitelseite: Buchmodus öffnen. Auf anderen Patreon-Seiten: dort weiterlesen, wo du warst.
+    const fab = make('button');
     fab.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483646;padding:10px 14px;font:600 14px system-ui,sans-serif;' +
-      'color:#3b2f22;background:#f4ecd8;border:1px solid #d8c8a4;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer;';
-    fab.addEventListener('click', () => { open(); if (fsOK && s.view === 'fs') enterFs(); });
+      'color:#3b2f22;background:#f4ecd8;border:1px solid #d8c8a4;border-radius:999px;box-shadow:0 4px 14px rgba(0,0,0,.25);cursor:pointer;' +
+      'max-width:min(80vw,380px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+    fab.addEventListener('click', () => {
+      if (cur) { open(); if (fsOK && s.view === 'fs') enterFs(); }
+      else if (fab.dataset.url) { flag('start'); location.href = fab.dataset.url; }
+    });
     document.body.appendChild(fab);
+    async function refresh() {
+      startUrl = location.href;
+      cur = await tryDo(() => site.init(), Promise.resolve(null)).catch(() => null);
+      const resume = !cur && SITE === 'patreon' ? progress.latest() : null;
+      fab.textContent = cur ? '📖 Buchmodus' : resume ? '📖 Weiterlesen: ' + resume.title : '';
+      fab.title = cur ? 'Buchmodus öffnen (B)' : resume ? resume.title : '';
+      fab.dataset.url = resume ? resume.url : '';
+      fab.style.display = cur || resume ? '' : 'none';
+    }
+    await refresh();
+    if (SITE === 'patreon') { // Patreon wechselt Seiten ohne Neuladen
+      let href = location.href;
+      setInterval(() => { if (!isOpen && !loading && location.href !== href) { href = location.href; refresh(); } }, 1000);
+    }
 
     const at = flag();
-    if (at || s.open) open(at);
+    if (cur && (at || s.open)) open(at);
   }
 })();

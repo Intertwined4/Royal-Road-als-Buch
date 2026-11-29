@@ -1,6 +1,6 @@
 # Royal Road als Buch
 
-Ein Userscript, das Kapitel auf [royalroad.com](https://www.royalroad.com) wie ein Buch darstellt: umblättern statt scrollen, Doppelseite auf breiten Bildschirmen, Serifenschrift, Sepia/Hell/Dunkel, nahtloser Wechsel ins nächste Kapitel und Weiterlesen auf einem anderen Gerät über Royal Roads „Continue Reading“.
+Ein Userscript, das Kapitel auf [royalroad.com](https://www.royalroad.com) und Kapitel-Posts auf [Patreon](https://www.patreon.com) wie ein Buch darstellt: umblättern statt scrollen, Doppelseite auf breiten Bildschirmen, Serifenschrift, Sepia/Hell/Dunkel, nahtloser Wechsel ins nächste Kapitel und Weiterlesen auf einem anderen Gerät über Royal Roads „Continue Reading“.
 
 ## Installation
 
@@ -22,3 +22,11 @@ Updates kommen danach automatisch: Die Erweiterungen prüfen diese Adresse regel
 - Blättern: rechts/links tippen, wischen oder ← →. Mitte antippen blendet die Leisten ein und aus.
 - Tablet/Handy: kurz nach unten scrollen, dann füllt das Buch den Bildschirm. Kräftig nach unten ziehen führt zurück zum Rand oben.
 - Kommst du nach dem Lesen auf einem anderen Gerät zurück, springt der Buchmodus zum dort zuletzt gelesenen Kapitel (mit „Zurück“-Knopf).
+
+## Patreon
+
+- Auf einem Kapitel-Post, den du lesen darfst, erscheint unten rechts **📖 Buchmodus**.
+- Die Kapitelreihenfolge kommt aus der Sammlung, in die der Autor die Kapitel einsortiert hat; gibt es keine, aus allen Posts mit gleichem Titelanfang (z. B. „Spark – Chapter …“), sortiert nach Datum.
+- **☰ Inhalt** (Taste **I**) zeigt alle Kapitel; gelesene sind abgehakt, das aktuelle ist markiert.
+- Auf anderen Patreon-Seiten bringt dich **📖 Weiterlesen: …** zum zuletzt gelesenen bzw. nächsten Kapitel.
+- Der Lesestand auf Patreon wird im Browser des jeweiligen Geräts gespeichert (Patreon selbst merkt sich keinen Lesestand).
