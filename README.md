@@ -30,3 +30,10 @@ Updates kommen danach automatisch: Die Erweiterungen prüfen diese Adresse regel
 - **☰ Inhalt** (Taste **I**) zeigt alle Kapitel; gelesene sind abgehakt, das aktuelle ist markiert.
 - Auf anderen Patreon-Seiten bringt dich **📖 Weiterlesen: …** zum zuletzt gelesenen bzw. nächsten Kapitel.
 - Der Lesestand auf Patreon wird im Browser des jeweiligen Geräts gespeichert (Patreon selbst merkt sich keinen Lesestand).
+
+## Textanpassung (Pronomen)
+
+- Über **✎** in der Fußzeile lässt sich pro Geschichte einstellen, dass „they“ für eine bestimmte Figur als „he“ bzw. „she“ angezeigt wird – inklusive them/their/themself und passendem Verb (they stay → he stays, they are → he is).
+- Standardmäßig nur in Absätzen, in denen der Name vorkommt, und einige Absätze danach; so bleibt „they“ für Gruppen meist erhalten. Alternativ „überall“.
+- **Original** (Taste **O**) zeigt jederzeit den unveränderten Text. Die Anpassung gilt nur für die eigene Ansicht.
+- Voreinstellung für *Spark*: Sani.

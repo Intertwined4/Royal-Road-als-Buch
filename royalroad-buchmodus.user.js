@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Royal Road Buchmodus
 // @namespace    rr-buchmodus
-// @version      3.1
+// @version      3.2
 // @description  Liest Royal-Road-Kapitel und Patreon-Kapitel wie ein Buch: umblättern, Doppelseite, Serifenschrift, Sepia/Dunkel, Bilder, nahtlos ins nächste Kapitel, Lesestand.
 // @match        https://www.royalroad.com/fiction/*/chapter/*
 // @match        https://royalroad.com/fiction/*/chapter/*
@@ -47,6 +47,122 @@
 
     const txt = el => (el ? el.textContent : '').replace(/ /g, ' ').trim();
     const make = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
+
+    // ===== Textanpassung (nur in der eigenen Ansicht) ==========================
+    // Singular „they“ einer benannten Figur → he/she, mit Anpassung des Verbs (they stay → he stays).
+    // Voreinstellung für Spark; pro Geschichte über den ✎-Knopf in der Fußzeile änderbar.
+    const RW = (() => {
+      const PRON = {
+        he: { they: 'he', them: 'him', their: 'his', theirs: 'his', themself: 'himself', themselves: 'himself', s: 's' },
+        she: { they: 'she', them: 'her', their: 'her', theirs: 'hers', themself: 'herself', themselves: 'herself', s: 's' },
+      };
+      const AUX = { are: 'is', were: 'was', have: 'has', do: 'does', "aren't": "isn't", "weren't": "wasn't", "haven't": "hasn't", "don't": "doesn't", "ain't": "ain't" };
+      const KEEP = new Set(('can could will would shall should may might must cannot did had was is has does used ought need dare ' +
+        "can't couldn't won't wouldn't shan't shouldn't mightn't mustn't didn't hadn't wasn't isn't hasn't doesn't " +
+        'said went came saw took made got gave knew thought told felt left kept began ran sat stood held brought bought found heard meant met ' +
+        'put read set slept spoke spent threw understood woke wore won wrote fell flew grew hid hit hurt let led lost paid rode rose sang sank ' +
+        'shook shot shut sold sent swam swore taught tore wept became forgot forgave froze bit bled blew broke built burnt caught chose clung ' +
+        'crept dealt dug drew drank drove ate fed fought fled flung forbade hung knelt laid leapt lent lit sought slid spat split spun sprang ' +
+        'stole stuck stung strode struck strove sought swept swung wound withdrew all both each who that which and or but too also not never ' +
+        'a an the to of in on at by for with as so').split(' '));
+      const ADV = new Set(('just really also still always never only even often usually sometimes finally quickly slowly suddenly actually ' +
+        'probably simply clearly certainly definitely barely hardly almost already rarely seldom immediately quietly gently softly ' +
+        'apparently obviously basically literally totally completely absolutely truly kinda sorta totally then now').split(' '));
+      const IRR = { be: 'is', go: 'goes', do: 'does', have: 'has', say: 'says' };
+      const conj = v => IRR[v] || (/(s|x|z|ch|sh|o)$/.test(v) ? v + 'es' : /[^aeiou]y$/.test(v) ? v.slice(0, -1) + 'ies' : v + 's');
+      const cap = (src, out) => (/^[A-Z]/.test(src) ? out[0].toUpperCase() + out.slice(1) : out);
+      const APO = "['’]";
+
+      // Zerlegt ein Textstück in Segmente: unveränderte Strings und Paare [original, neu]
+      function segments(text, to) {
+        const P = PRON[to];
+        const wrap = (orig, neu) => (orig === neu ? orig : [orig, neu]);
+        const word = /[A-Za-z’']+/g;
+        // Token mit Positionen
+        const toks = [];
+        let m;
+        while ((m = word.exec(text))) toks.push({ w: m[0], i: m.index });
+        const out = toks.map(t => t.w);
+        const low = i => (toks[i] ? toks[i].w.toLowerCase().replace(/’/g, "'") : '');
+        const groupAfter = i => /^(all|both|each)$/.test(low(i + 1));
+        for (let i = 0; i < toks.length; i++) {
+          const w = low(i);
+          // Kurzformen: they're / they've → he's, they'd / they'll → he'd / he'll
+          let c = w.match(/^they'(re|ve|d|ll)$/);
+          if (c) { if (!groupAfter(i)) { const ap = toks[i].w.match(/['’]/)[0]; out[i] = wrap(toks[i].w, cap(toks[i].w, P.they + ap + (c[1] === 're' || c[1] === 've' ? 's' : c[1]))); } continue; }
+          if (w === 'they') {
+            if (groupAfter(i)) continue;                       // „they all / they both“: Gruppe
+            out[i] = wrap(toks[i].w, cap(toks[i].w, P.they));
+            // Frage-Umstellung: „are they“ → „is he“
+            const pv = low(i - 1);
+            if (AUX[pv] && toks[i - 1] && /^\s*$/.test(text.slice(toks[i - 1].i + toks[i - 1].w.length, toks[i].i)))
+              out[i - 1] = wrap(toks[i - 1].w, cap(toks[i - 1].w, AUX[pv].replace("'", toks[i - 1].w.includes('’') ? '’' : "'")));
+            // Verb danach anpassen (Adverbien überspringen) – nicht bei Fragen, dort steht das Hilfsverb schon vorne („are they okay“)
+            if (AUX[pv] || /^(can|could|will|would|shall|should|may|might|must|did|does|had|has|is|was)$/.test(pv)) continue;
+            let j = i + 1;
+            while (j < toks.length && (ADV.has(low(j)) || /^[a-z]+ly$/.test(low(j))) && low(j) !== 'only') j++;
+            if (j < toks.length && !/[.!?;:,"“”]/.test(text.slice(toks[i].i, toks[j].i))) {
+              const v = low(j);
+              if (AUX[v]) out[j] = wrap(toks[j].w, cap(toks[j].w, AUX[v].replace("'", toks[j].w.includes('’') ? '’' : "'")));
+              else if (!KEEP.has(v) && !/ed$/.test(v) && /^[a-z]+$/.test(v) && v.length > 1) out[j] = wrap(toks[j].w, cap(toks[j].w, conj(v)));
+            }
+            continue;
+          }
+          if (P[w] && w !== 'they' && w !== 's') {
+            if (w === 'them' && /^(all|both|each|some|none|most|many|few|two|three|four|of)$/.test(low(i - 1)) && low(i - 1) !== '') {
+              if (low(i - 1) === 'of' && /^(all|both|each|some|none|most|many|few|two|three|four|one|either|neither)$/.test(low(i - 2))) continue;
+              if (low(i - 1) !== 'of') continue;
+            }
+            out[i] = wrap(toks[i].w, cap(toks[i].w, P[w]));
+          }
+        }
+        const segs = []; let pos = 0;
+        toks.forEach((t, k) => { segs.push(text.slice(pos, t.i), out[k]); pos = t.i + t.w.length; });
+        segs.push(text.slice(pos));
+        return segs;
+      }
+      const rewriteText = (text, to) => segments(text, to).map(x => (Array.isArray(x) ? x[1] : x)).join('');
+
+      // Wendet die Regel auf einen Kapitel-Block an. cfg: { names: [...], to: 'he'|'she', scope: 'near'|'all' }
+      // Markiert jede Änderung als <span class="rw" data-o="original"> (für „Original anzeigen“)
+      function apply(body, cfg, doc) {
+        const names = (cfg.names || []).map(s => s.trim()).filter(Boolean);
+        if (!names.length && cfg.scope !== 'all') return 0;
+        const nameRe = new RegExp('\\b(' + names.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')\\b', 'i');
+        const WINDOW = 8;
+        let active = cfg.scope === 'all' ? Infinity : 0, total = 0;
+        const blocks = [...body.querySelectorAll('p, li, .para, h2, h3, h4, blockquote, td')].filter(b => !b.querySelector('p, li, .para'));
+        blocks.forEach(b => {
+          if (b.classList.contains('scene')) { if (cfg.scope !== 'all') active = 0; return; }
+          if (cfg.scope !== 'all') active = nameRe.test(b.textContent) ? WINDOW : Math.max(0, active - 1);
+          if (!active) return;
+          const walker = doc.createTreeWalker(b, 4 /* Text */);
+          const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
+          nodes.forEach(tn => {
+            const segs = segments(tn.nodeValue, cfg.to || 'he');
+            if (!segs.some(Array.isArray)) return;
+            const frag = doc.createDocumentFragment();
+            segs.forEach(x => {
+              if (!Array.isArray(x)) { if (x) frag.appendChild(doc.createTextNode(x)); return; }
+              const sp = doc.createElement('span');
+              sp.className = 'rw'; sp.dataset.o = x[0]; sp.dataset.n = x[1]; sp.textContent = x[1];
+              frag.appendChild(sp); total++;
+            });
+            tn.parentNode.replaceChild(frag, tn);
+          });
+        });
+        return total;
+      }
+      return { rewriteText, apply };
+    })();
+    const RWKEY = 'rrBook.rewrite';
+    const RW_PRESETS = [{ series: /^spark\b/i, names: ['Sani'], to: 'he', scope: 'near' }];
+    const rwKey = d => (d.ficTitle || '').toLowerCase().replace(/\s*\[.*$/, '').trim(); // „Spark [Cyberpunk litrpg]“ → „spark“
+    const rwAll = () => tryDo(() => JSON.parse(localStorage.getItem(RWKEY) || '{}'), {});
+    const rwCfg = d => { const st = rwAll()[rwKey(d)]; if (st) return st;
+      const pr = RW_PRESETS.find(x => x.series.test(d.ficTitle || '')); return pr ? { on: true, names: pr.names, to: pr.to, scope: pr.scope } : null; };
+    const rwSave = (d, cfg) => tryDo(() => { const a = rwAll(); a[rwKey(d)] = cfg; localStorage.setItem(RWKEY, JSON.stringify(a)); });
+    let showOrig = false;
 
     // ===== Kapitel aus einer Seite auslesen ==================================
     // CSS-Regeln, mit denen Royal Road Text versteckt (Kopierschutz-Sätze)
@@ -340,6 +456,18 @@
   .tocp button.cur { font-weight: 600; }
   .tocp button.done { color: var(--muted); }
   .tocp button.done::before { content: "✓"; position: absolute; left: 9px; color: var(--accent); }
+  .rwc { margin-left: 4px; padding: 2px 9px; border-radius: 999px; background: none; color: var(--muted); font-size: 12px; line-height: 1.4; }
+  .rwc.on { color: var(--accent); border-color: var(--accent); }
+  .rwp { position: absolute; left: max(16px, 5vw); bottom: 44px; z-index: 7; display: none; flex-direction: column; gap: 12px;
+    width: min(380px, calc(100% - 32px)); background: var(--btn); border: 1px solid var(--line); border-radius: 10px; padding: 14px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18); color: var(--fg); }
+  .rwp.show { display: flex; }
+  .rwp .row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+  .rwp label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); flex: 1; min-width: 140px; }
+  .rwp label.chk { flex-direction: row; align-items: center; gap: 8px; font-size: 14px; color: var(--fg); }
+  .rwp input[type=text], .rwp select { font: 16px system-ui, sans-serif; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+  .rwp .seg button.sel { border-color: var(--accent); color: var(--accent); }
+  .rwp .info { font-size: 12px; color: var(--muted); }
   .help kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
     .toast { position: absolute; left: 50%; bottom: 54px; z-index: 5; display: flex; align-items: center; gap: 12px;
       max-width: min(560px, calc(100% - 32px)); padding: 10px 12px 10px 16px; background: var(--fg); color: var(--bg);
@@ -449,14 +577,25 @@
               <kbd>N</kbd> / <kbd>P</kbd> nächstes / vorheriges Kapitel · <kbd>I</kbd> Inhaltsverzeichnis (Patreon)<br>
               <kbd>+</kbd> <kbd>−</kbd> Schriftgröße · <kbd>F</kbd> Schrift · <kbd>T</kbd> Farbe<br>
               Tablet/Handy: kräftig nach unten ziehen = zurück zum Rand oben<br>
-              <kbd>M</kbd> Blättern/Scrollen · <kbd>D</kbd> Doppelseite · <kbd>V</kbd> Vollbild · <kbd>Esc</kbd> schließen<br>
+              ✎ unten: Pronomen anpassen · <kbd>O</kbd> Original / angepasst<br>
+            <kbd>M</kbd> Blättern/Scrollen · <kbd>D</kbd> Doppelseite · <kbd>V</kbd> Vollbild · <kbd>Esc</kbd> schließen<br>
               <kbd>B</kbd> auf der Kapitelseite: Buchmodus öffnen
             </div>
             <div class="tocp"></div>
           <div class="viewport"><div class="clip"><article class="pages"></article></div></div>
             <div class="lb"><img alt=""></div>
             <div class="toast" role="status"><span></span><button type="button"></button></div>
-            <footer class="foot"><span class="pi">&nbsp;</span><div class="prog"><i></i></div><span class="pr">&nbsp;</span></footer>
+            <footer class="foot"><span class="pi">&nbsp;</span><div class="prog"><i></i></div><span class="pr">&nbsp;</span><button class="rwc" type="button" title="Textanpassung (O: Original)">✎</button></footer>
+          <div class="rwp">
+            <div class="row seg"><button type="button" data-rw="adj">Angepasst</button><button type="button" data-rw="orig">Original</button><span class="info"></span></div>
+            <label class="chk"><input type="checkbox" class="rw-on"> they für eine Figur anpassen</label>
+            <label>Figur, mehrere Namen mit Komma<input type="text" class="rw-names" placeholder="z. B. Sani" autocomplete="off"></label>
+            <div class="row">
+              <label>they wird zu<select class="rw-to"><option value="he">he / him / his</option><option value="she">she / her / hers</option></select></label>
+              <label>Wo<select class="rw-scope"><option value="near">in der Nähe des Namens</option><option value="all">überall</option></select></label>
+            </div>
+            <div class="row"><button type="button" class="rw-save">Übernehmen</button></div>
+          </div>
           </div>
         </div>`;
       $ = sel => root.querySelector(sel);
@@ -465,6 +604,22 @@
       if (!fsOK) btn('fs').style.display = 'none';
 
       root.addEventListener('click', e => { const b = e.target.closest('button[data-a]'); if (b) act(b.dataset.a); });
+      // Textanpassung
+      const rwp = $('.rwp');
+      $('.rwc').addEventListener('click', () => {
+        if (rwp.classList.toggle('show')) {
+          const c = rwCfg(cur) || { on: false, names: [], to: 'he', scope: 'near' };
+          $('.rw-on').checked = !!c.on; $('.rw-names').value = (c.names || []).join(', ');
+          $('.rw-to').value = c.to || 'he'; $('.rw-scope').value = c.scope || 'near';
+          rwSegs();
+        }
+      });
+      rwp.addEventListener('click', e => { const b = e.target.closest('[data-rw]'); if (b) setOrig(b.dataset.rw === 'orig'); });
+      $('.rw-save').addEventListener('click', () => {
+        rwSave(cur, { on: $('.rw-on').checked, names: $('.rw-names').value.split(',').map(x => x.trim()).filter(Boolean),
+          to: $('.rw-to').value, scope: $('.rw-scope').value });
+        showOrig = false; render(cur); layout(true); rwSegs();
+      });
       const lb = $('.lb');
       lb.addEventListener('click', () => lb.classList.remove('show'));
       viewport.addEventListener('click', e => {
@@ -574,6 +729,14 @@
       pages.lang = document.documentElement.lang || 'en';
       pages.replaceChildren(make('h1', 'ct', d.chapTitle), ...(d.ficTitle ? [make('p', 'ft', d.ficTitle)] : []), make('p', 'orn', '❦'),
         ...d.before.map(note), body, ...d.after.map(note));
+
+      // Textanpassung anwenden (nur Kapiteltext, nicht Titel und Autorenanmerkungen)
+      const rc = rwCfg(d), changed = rc && rc.on ? RW.apply(body, rc, document) : 0;
+      if (showOrig) body.querySelectorAll('.rw').forEach(x => { x.textContent = x.dataset.o; });
+      const chip = $('.rwc');
+      chip.textContent = changed ? (showOrig ? '✎ Original' : '✎ ' + rc.to + ' · ' + changed) : '✎';
+      chip.classList.toggle('on', !!changed && !showOrig);
+      chip.dataset.n = changed;
 
       // Fette Zwischentitel am Anfang zentrieren (oder weglassen, wenn sie nur den Kapiteltitel wiederholen);
       // der große Anfangsbuchstabe kommt erst beim ersten richtigen Textabsatz
@@ -702,7 +865,21 @@
     function bars(how) {
       const hide = how === 'hide' || (how === 'toggle' && !bar.classList.contains('hidden'));
       bar.classList.toggle('hidden', hide); foot.classList.toggle('hidden', hide);
-      $('.help').classList.remove('show'); $('.tocp').classList.remove('show');
+      $('.help').classList.remove('show'); $('.tocp').classList.remove('show'); $('.rwp').classList.remove('show');
+    }
+
+    function setOrig(on) {
+      showOrig = on;
+      pages.querySelectorAll('.rw').forEach(x => { x.textContent = on ? x.dataset.o : x.dataset.n; });
+      const chip = $('.rwc'), n = +chip.dataset.n || 0;
+      if (n) { chip.textContent = on ? '✎ Original' : '✎ ' + (rwCfg(cur) || {}).to + ' · ' + n; chip.classList.toggle('on', !on); }
+      rwSegs(); layout(true);
+    }
+    function rwSegs() {
+      $('.rwp [data-rw="orig"]').classList.toggle('sel', showOrig);
+      $('.rwp [data-rw="adj"]').classList.toggle('sel', !showOrig);
+      const n = +$('.rwc').dataset.n || 0;
+      $('.rwp .info').textContent = n ? n + ' Stellen angepasst' : 'keine Stellen angepasst';
     }
 
     function showToc() {
@@ -725,6 +902,7 @@
         case 'nextch': return loadChapter(cur.nextUrl, 'start');
         case 'help': return $('.help').classList.toggle('show');
         case 'toc': return showToc();
+        case 'orig': return +$('.rwc').dataset.n ? setOrig(!showOrig) : undefined;
         case 'fs': s.view = fsEl() ? 'dock' : 'fs'; fsEl() ? exitFs() : enterFs(); return save();
         case 'bigger': s.size = Math.min(34, s.size + 1); break;
         case 'smaller': s.size = Math.max(13, s.size - 1); break;
@@ -794,10 +972,10 @@
 
     // ===== Tastatur ==========================================================
     const lastKey = {};
-    const KEYS = { i: 'toc', n: 'nextch', p: 'prevch', v: 'fs', '+': 'bigger', '=': 'bigger', '-': 'smaller', f: 'font', t: 'theme', m: 'mode', d: 'spread', '?': 'help' };
+    const KEYS = { o: 'orig', i: 'toc', n: 'nextch', p: 'prevch', v: 'fs', '+': 'bigger', '=': 'bigger', '-': 'smaller', f: 'font', t: 'theme', m: 'mode', d: 'spread', '?': 'help' };
     // Gibt true zurück, wenn die Taste dem Buchmodus gehört; ausgeführt wird nur beim Drücken
     keyHandler = e => {
-      const t = e.target, k = e.key || '', down = e.type === 'keydown';
+      const t = (e.composedPath && e.composedPath()[0]) || e.target, k = e.key || '', down = e.type === 'keydown';
       if (e.ctrlKey || e.metaKey || e.altKey || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) return false;
       if (!isOpen) { if (k.toLowerCase() !== 'b' || !cur) return false; if (down) open(); return true; }
       const lb = $('.lb.show');
