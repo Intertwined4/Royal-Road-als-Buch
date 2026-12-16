@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Royal Road Buchmodus
 // @namespace    rr-buchmodus
-// @version      3.3
+// @version      3.4
 // @description  Liest Royal-Road-Kapitel und Patreon-Kapitel wie ein Buch: umblättern, Doppelseite, Serifenschrift, Sepia/Dunkel, Bilder, nahtlos ins nächste Kapitel, Lesestand.
 // @match        https://www.royalroad.com/fiction/*/chapter/*
 // @match        https://royalroad.com/fiction/*/chapter/*
@@ -75,77 +75,94 @@
       const cap = (src, out) => (/^[A-Z]/.test(src) ? out[0].toUpperCase() + out.slice(1) : out);
       const APO = "['’]";
 
-      // Steht im Satzteil vor dem Pronomen eine Mehrzahl, ist eine Gruppe gemeint: „Guardians … they“, „the gangers … they“,
-      // „Sani and Nargol … they“. Dann bleibt das Original stehen (im Zweifel lieber nicht ändern).
+      // Worauf bezieht sich ein Pronomen? Entscheidend ist, was zuletzt davor genannt wurde (bis zu zwei Sätze zurück):
+      //  – Sani: der Name oder ein schon umgestelltes Pronomen  → umstellen
+      //  – eine Mehrzahl: „Guardians“, „her long red locks“, „those“, „Sani and Nargol“ oder ein stehen gelassenes they → Original
+      // Mehrzahl-Wörter hinter Präpositionen („with a few head pats“, „in the mornings“) zählen nicht: fast nie gemeint.
       const NOT_PLURAL = new Set(('is was has does yes thanks sometimes perhaps this his its hers us always besides unless plus ' +
-        'afterwards towards nevertheless regardless less unless across').split(' '));
-      const pluralBefore = (pre, names) => {
-        const nm = names.map(x => x.toLowerCase());
-        const w = pre.match(/[A-Za-z’']+/g) || [];
-        const isPl = x => /^[a-z]+(s|es)$/i.test(x) && !/ss$/i.test(x) && !NOT_PLURAL.has(x.toLowerCase()) && !nm.includes(x.toLowerCase());
-        for (let k = 0; k < w.length; k++) {
-          const x = w[k], lx = x.toLowerCase();
-          if (/^[A-Z][a-z]+s$/.test(x) && isPl(x)) return true;                                 // „Guardians“, „Gangers“
-          if (/^(the|these|those|some|many|several|both|all|other|few|most|two|three|four|five|any)$/.test(lx) &&
-              (isPl(w[k + 1] || '') || isPl(w[k + 2] || ''))) return true;                      // „the gangers“, „those big guys“
-          if (lx === 'and' && /^[A-Z]/.test(w[k - 1] || '') && /^[A-Z]/.test(w[k + 1] || '') && w[k + 1] !== 'I') return true; // „Sani and Nargol“
-        }
-        return false;
-      };
+        'afterwards towards nevertheless regardless less across ones').split(' '));
+      const DET = /^(the|these|those|some|many|several|both|all|other|few|most|two|three|four|five|six|ten|any|her|his|my|our|your|their|its|a)$/;
+      const PREP = /^(with|in|on|at|of|for|to|into|from|about|over|under|by|through|across|onto|off|around|between|among|without|after|before|during|like)$/;
+      const PRON_ALL = /^(they|them|their|theirs|themself|themselves|they're|they've|they'd|they'll)$/;
 
       // Zerlegt ein Textstück in Segmente: unveränderte Strings und Paare [original, neu]
       function segments(text, to, names = []) {
         const P = PRON[to];
-        // Satzanfang vor Position i; beginnt der Satz mit dem Pronomen, zählt der Satz davor mit
-        const sentStart = (pos) => { let k = pos - 1; while (k >= 0 && !/[.!?]/.test(text[k])) k--; return k + 1; };
-        const groupSent = new Set(); // Sätze, in denen schon eine Gruppe erkannt wurde: gilt für den ganzen Satz
-        const groupCtx = idx => {
-          const own = sentStart(toks[idx].i);
-          if (groupSent.has(own)) return true;
-          let st = own;
-          if (!text.slice(st, toks[idx].i).replace(/["“”'‘’\s]/g, '')) st = sentStart(Math.max(0, st - 1));
-          const g = pluralBefore(text.slice(st, toks[idx].i), names);
-          if (g) groupSent.add(own);
-          return g;
-        };
         const wrap = (orig, neu) => (orig === neu ? orig : [orig, neu]);
-        const word = /[A-Za-z’']+/g;
-        // Token mit Positionen
+        const nm = names.map(x => x.toLowerCase());
         const toks = [];
+        const word = /[A-Za-z’']+/g;
         let m;
         while ((m = word.exec(text))) toks.push({ w: m[0], i: m.index });
         const out = toks.map(t => t.w);
         const low = i => (toks[i] ? toks[i].w.toLowerCase().replace(/’/g, "'") : '');
-        const groupAfter = i => /^(all|both|each)$/.test(low(i + 1));
-        for (let i = 0; i < toks.length; i++) {
-          const w = low(i);
-          // Kurzformen: they're / they've → he's, they'd / they'll → he'd / he'll
-          let c = w.match(/^they'(re|ve|d|ll)$/);
-          if (c) { if (!groupAfter(i) && !groupCtx(i)) { const ap = toks[i].w.match(/['’]/)[0]; out[i] = wrap(toks[i].w, cap(toks[i].w, P.they + ap + (c[1] === 're' || c[1] === 've' ? 's' : c[1]))); } continue; }
-          if (w === 'they') {
-            if (groupAfter(i) || groupCtx(i)) continue;        // „they all / they both“ oder Mehrzahl davor: Gruppe
-            out[i] = wrap(toks[i].w, cap(toks[i].w, P.they));
-            // Frage-Umstellung: „are they“ → „is he“
-            const pv = low(i - 1);
-            if (AUX[pv] && toks[i - 1] && /^\s*$/.test(text.slice(toks[i - 1].i + toks[i - 1].w.length, toks[i].i)))
-              out[i - 1] = wrap(toks[i - 1].w, cap(toks[i - 1].w, AUX[pv].replace("'", toks[i - 1].w.includes('’') ? '’' : "'")));
-            // Verb danach anpassen (Adverbien überspringen) – nicht bei Fragen, dort steht das Hilfsverb schon vorne („are they okay“)
-            if (AUX[pv] || /^(can|could|will|would|shall|should|may|might|must|did|does|had|has|is|was)$/.test(pv)) continue;
-            let j = i + 1;
-            while (j < toks.length && (ADV.has(low(j)) || /^[a-z]+ly$/.test(low(j))) && low(j) !== 'only') j++;
-            if (j < toks.length && !/[.!?;:,"“”]/.test(text.slice(toks[i].i, toks[j].i))) {
-              const v = low(j);
-              if (AUX[v]) out[j] = wrap(toks[j].w, cap(toks[j].w, AUX[v].replace("'", toks[j].w.includes('’') ? '’' : "'")));
-              else if (!KEEP.has(v) && !/ed$/.test(v) && /^[a-z]+$/.test(v) && (v.length > 2 || IRR[v])) out[j] = wrap(toks[j].w, cap(toks[j].w, conj(v)));
-            }
+        const gap = (a, b) => text.slice(toks[a].i + toks[a].w.length, toks[b].i); // Text zwischen zwei Wörtern
+
+        // Kandidaten, auf die sich ein Pronomen beziehen kann: [Position, 'one' | 'many']
+        const cand = [];
+        const isPl = k => { const x = toks[k] && toks[k].w; return !!x && /^[a-z]+(s|es)$/i.test(x) && !/(ss|us|is)$/i.test(x) &&
+          !NOT_PLURAL.has(x.toLowerCase()) && !nm.includes(x.toLowerCase()); };
+        for (let k = 0; k < toks.length; k++) {
+          const x = toks[k].w, lx = low(k);
+          if (nm.includes(lx)) {
+            // „Sani and Nargol“: zwei Namen = Gruppe
+            if (low(k + 1) === 'and' && /^[A-Z]/.test(toks[k + 2] ? toks[k + 2].w : '') && toks[k + 2].w !== 'I') cand.push([k + 2, 'many']);
+            else cand.push([k, 'one']);
             continue;
           }
-          if (P[w] && w !== 'they' && w !== 's' && !groupCtx(i)) {
-            if (w === 'them' && /^(all|both|each|some|none|most|many|few|two|three|four|of)$/.test(low(i - 1)) && low(i - 1) !== '') {
-              if (low(i - 1) === 'of' && /^(all|both|each|some|none|most|many|few|two|three|four|one|either|neither)$/.test(low(i - 2))) continue;
-              if (low(i - 1) !== 'of') continue;
-            }
-            out[i] = wrap(toks[i].w, cap(toks[i].w, P[w]));
+          if (lx === 'and' && /^[A-Z]/.test(toks[k - 1] ? toks[k - 1].w : '') && /^[A-Z]/.test(toks[k + 1] ? toks[k + 1].w : '') &&
+              toks[k + 1].w !== 'I' && !nm.includes(low(k - 1))) { cand.push([k + 1, 'many']); continue; }
+          // „a few of those (for …)“: those/these allein, nicht als Begleitwort wie in „those big guys“
+          if (/^(those|these)$/.test(lx) && !isPl(k + 1) && !(isPl(k + 2) && !PREP.test(low(k + 1)) && !/[.!?,;:]/.test(gap(k, k + 1)))) { cand.push([k, 'many']); continue; }
+          if (/^[A-Z][a-z]+s$/.test(x) && isPl(k) && k > 0 && !/[.!?]["”’']?\s*$/.test(text.slice(0, toks[k].i))) { cand.push([k, 'many']); continue; } // „Guardians“
+          if (isPl(k)) {
+            // Mehrzahl mit Begleitwort davor („the gangers“, „her long red locks“), nicht hinter einer Präposition
+            let d = -1;
+            for (let q = k - 1; q >= Math.max(0, k - 4); q--) { if (DET.test(low(q))) { d = q; break; } if (/[.!?,;:]/.test(gap(q, q + 1))) break; }
+            if (d < 0) continue;
+            let pre = d - 1; while (pre >= 0 && /^(a|the|of)$/.test(low(pre)) && pre >= d - 2) pre--;
+            if (PREP.test(low(d - 1)) || PREP.test(low(pre)) || (low(d - 1) === 'of' && PREP.test(low(d - 2)))) continue;
+            if (low(d) === 'a' && low(d + 1) !== 'few') continue;
+            cand.push([k, 'many']);
+          }
+        }
+
+        const sentStart = pos => { let k = pos - 1; while (k >= 0 && !/[.!?]/.test(text[k])) k--; return k + 1; };
+        const decided = []; // [Position, 'one' | 'many'] für schon entschiedene Pronomen
+        const refersToGroup = idx => {
+          // Rückblick: aktueller Satz + bis zu zwei Sätze davor
+          let st = sentStart(toks[idx].i);
+          for (let n = 0; n < 2 && st > 0; n++) st = sentStart(st - 1);
+          const all = cand.concat(decided).filter(([k]) => k < idx && toks[k].i >= st).sort((x, y) => y[0] - x[0]);
+          return all.length ? all[0][1] === 'many' : false;
+        };
+        const groupAfter = i => /^(all|both|each)$/.test(low(i + 1));
+
+        for (let i = 0; i < toks.length; i++) {
+          const w = low(i);
+          if (!PRON_ALL.test(w)) continue;
+          const singularOnly = w === 'themself';
+          const group = !singularOnly && (groupAfter(i) || refersToGroup(i) ||
+            (w === 'them' && /^(of)$/.test(low(i - 1)) && /^(all|both|each|some|none|most|many|few|two|three|four|one|either|neither)$/.test(low(i - 2))));
+          decided.push([i, group ? 'many' : 'one']);
+          if (group) continue;
+          // Kurzformen: they're / they've → he's, they'd / they'll → he'd / he'll
+          const c = w.match(/^they'(re|ve|d|ll)$/);
+          if (c) { const ap = toks[i].w.match(/['’]/)[0]; out[i] = wrap(toks[i].w, cap(toks[i].w, P.they + ap + (c[1] === 're' || c[1] === 've' ? 's' : c[1]))); continue; }
+          if (w !== 'they') { out[i] = wrap(toks[i].w, cap(toks[i].w, P[w])); continue; }
+          out[i] = wrap(toks[i].w, cap(toks[i].w, P.they));
+          // Frage-Umstellung: „are they“ → „is he“
+          const pv = low(i - 1);
+          if (AUX[pv] && toks[i - 1] && /^\s*$/.test(gap(i - 1, i)))
+            out[i - 1] = wrap(toks[i - 1].w, cap(toks[i - 1].w, AUX[pv].replace("'", toks[i - 1].w.includes('’') ? '’' : "'")));
+          // Verb danach anpassen (Füllwörter überspringen) – nicht bei Fragen, dort steht das Hilfsverb schon vorne („are they okay“)
+          if (AUX[pv] || /^(can|could|will|would|shall|should|may|might|must|did|does|had|has|is|was)$/.test(pv)) continue;
+          let j = i + 1;
+          while (j < toks.length && (ADV.has(low(j)) || /^[a-z]+ly$/.test(low(j))) && low(j) !== 'only') j++;
+          if (j < toks.length && !/[.!?;:,"“”]/.test(text.slice(toks[i].i, toks[j].i))) {
+            const v = low(j);
+            if (AUX[v]) out[j] = wrap(toks[j].w, cap(toks[j].w, AUX[v].replace("'", toks[j].w.includes('’') ? '’' : "'")));
+            else if (!KEEP.has(v) && !/ed$/.test(v) && /^[a-z]+$/.test(v) && (v.length > 2 || IRR[v])) out[j] = wrap(toks[j].w, cap(toks[j].w, conj(v)));
           }
         }
         const segs = []; let pos = 0;
@@ -161,7 +178,7 @@
         const names = (cfg.names || []).map(s => s.trim()).filter(Boolean);
         if (!names.length && cfg.scope !== 'all') return 0;
         const nameRe = new RegExp('\\b(' + names.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')\\b', 'i');
-        const WINDOW = 8;
+        const WINDOW = 6;
         let active = cfg.scope === 'all' ? Infinity : 0, total = 0;
         const blocks = [...body.querySelectorAll('p, li, .para, h2, h3, h4, blockquote, td')].filter(b => !b.querySelector('p, li, .para'));
         blocks.forEach(b => {

@@ -34,6 +34,6 @@ Updates kommen danach automatisch: Die Erweiterungen prüfen diese Adresse regel
 ## Textanpassung (Pronomen)
 
 - Über **✎** in der Fußzeile lässt sich pro Geschichte einstellen, dass „they“ für eine bestimmte Figur als „he“ bzw. „she“ angezeigt wird – inklusive them/their/themself und passendem Verb (they stay → he stays, they are → he is).
-- Standardmäßig nur in Absätzen, in denen der Name vorkommt, und einige Absätze danach; so bleibt „they“ für Gruppen meist erhalten. Alternativ „überall“.
+- Standardmäßig nur in Absätzen, in denen der Name vorkommt, und den 6 Absätzen danach. Entscheidend ist, was zuletzt vor dem Pronomen genannt wurde: der Name (oder ein schon umgestelltes Pronomen) → umstellen; eine Mehrzahl wie „Guardians“, „her long red locks“ oder „those“ → Original. Alternativ „überall“.
 - **Original** (Taste **O**) zeigt jederzeit den unveränderten Text. Die Anpassung gilt nur für die eigene Ansicht.
 - Voreinstellung für *Spark*: Sani.
