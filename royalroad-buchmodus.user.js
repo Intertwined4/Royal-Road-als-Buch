@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Royal Road Buchmodus
 // @namespace    rr-buchmodus
-// @version      3.2
+// @version      3.3
 // @description  Liest Royal-Road-Kapitel und Patreon-Kapitel wie ein Buch: umblättern, Doppelseite, Serifenschrift, Sepia/Dunkel, Bilder, nahtlos ins nächste Kapitel, Lesestand.
 // @match        https://www.royalroad.com/fiction/*/chapter/*
 // @match        https://royalroad.com/fiction/*/chapter/*
@@ -64,18 +64,50 @@
         'shook shot shut sold sent swam swore taught tore wept became forgot forgave froze bit bled blew broke built burnt caught chose clung ' +
         'crept dealt dug drew drank drove ate fed fought fled flung forbade hung knelt laid leapt lent lit sought slid spat split spun sprang ' +
         'stole stuck stung strode struck strove sought swept swung wound withdrew all both each who that which and or but too also not never ' +
-        'a an the to of in on at by for with as so').split(' '));
+        'a an the to of in on at by for with as so no nor if when while because though although since until after before ' +
+        'there here yet soon either neither').split(' '));
       const ADV = new Set(('just really also still always never only even often usually sometimes finally quickly slowly suddenly actually ' +
         'probably simply clearly certainly definitely barely hardly almost already rarely seldom immediately quietly gently softly ' +
-        'apparently obviously basically literally totally completely absolutely truly kinda sorta totally then now').split(' '));
+        'apparently obviously basically literally totally completely absolutely truly kinda sorta totally then now ' +
+        'no longer more ever so first once again together even mostly mainly kind sort of course both all each').split(' '));
       const IRR = { be: 'is', go: 'goes', do: 'does', have: 'has', say: 'says' };
       const conj = v => IRR[v] || (/(s|x|z|ch|sh|o)$/.test(v) ? v + 'es' : /[^aeiou]y$/.test(v) ? v.slice(0, -1) + 'ies' : v + 's');
       const cap = (src, out) => (/^[A-Z]/.test(src) ? out[0].toUpperCase() + out.slice(1) : out);
       const APO = "['’]";
 
+      // Steht im Satzteil vor dem Pronomen eine Mehrzahl, ist eine Gruppe gemeint: „Guardians … they“, „the gangers … they“,
+      // „Sani and Nargol … they“. Dann bleibt das Original stehen (im Zweifel lieber nicht ändern).
+      const NOT_PLURAL = new Set(('is was has does yes thanks sometimes perhaps this his its hers us always besides unless plus ' +
+        'afterwards towards nevertheless regardless less unless across').split(' '));
+      const pluralBefore = (pre, names) => {
+        const nm = names.map(x => x.toLowerCase());
+        const w = pre.match(/[A-Za-z’']+/g) || [];
+        const isPl = x => /^[a-z]+(s|es)$/i.test(x) && !/ss$/i.test(x) && !NOT_PLURAL.has(x.toLowerCase()) && !nm.includes(x.toLowerCase());
+        for (let k = 0; k < w.length; k++) {
+          const x = w[k], lx = x.toLowerCase();
+          if (/^[A-Z][a-z]+s$/.test(x) && isPl(x)) return true;                                 // „Guardians“, „Gangers“
+          if (/^(the|these|those|some|many|several|both|all|other|few|most|two|three|four|five|any)$/.test(lx) &&
+              (isPl(w[k + 1] || '') || isPl(w[k + 2] || ''))) return true;                      // „the gangers“, „those big guys“
+          if (lx === 'and' && /^[A-Z]/.test(w[k - 1] || '') && /^[A-Z]/.test(w[k + 1] || '') && w[k + 1] !== 'I') return true; // „Sani and Nargol“
+        }
+        return false;
+      };
+
       // Zerlegt ein Textstück in Segmente: unveränderte Strings und Paare [original, neu]
-      function segments(text, to) {
+      function segments(text, to, names = []) {
         const P = PRON[to];
+        // Satzanfang vor Position i; beginnt der Satz mit dem Pronomen, zählt der Satz davor mit
+        const sentStart = (pos) => { let k = pos - 1; while (k >= 0 && !/[.!?]/.test(text[k])) k--; return k + 1; };
+        const groupSent = new Set(); // Sätze, in denen schon eine Gruppe erkannt wurde: gilt für den ganzen Satz
+        const groupCtx = idx => {
+          const own = sentStart(toks[idx].i);
+          if (groupSent.has(own)) return true;
+          let st = own;
+          if (!text.slice(st, toks[idx].i).replace(/["“”'‘’\s]/g, '')) st = sentStart(Math.max(0, st - 1));
+          const g = pluralBefore(text.slice(st, toks[idx].i), names);
+          if (g) groupSent.add(own);
+          return g;
+        };
         const wrap = (orig, neu) => (orig === neu ? orig : [orig, neu]);
         const word = /[A-Za-z’']+/g;
         // Token mit Positionen
@@ -89,9 +121,9 @@
           const w = low(i);
           // Kurzformen: they're / they've → he's, they'd / they'll → he'd / he'll
           let c = w.match(/^they'(re|ve|d|ll)$/);
-          if (c) { if (!groupAfter(i)) { const ap = toks[i].w.match(/['’]/)[0]; out[i] = wrap(toks[i].w, cap(toks[i].w, P.they + ap + (c[1] === 're' || c[1] === 've' ? 's' : c[1]))); } continue; }
+          if (c) { if (!groupAfter(i) && !groupCtx(i)) { const ap = toks[i].w.match(/['’]/)[0]; out[i] = wrap(toks[i].w, cap(toks[i].w, P.they + ap + (c[1] === 're' || c[1] === 've' ? 's' : c[1]))); } continue; }
           if (w === 'they') {
-            if (groupAfter(i)) continue;                       // „they all / they both“: Gruppe
+            if (groupAfter(i) || groupCtx(i)) continue;        // „they all / they both“ oder Mehrzahl davor: Gruppe
             out[i] = wrap(toks[i].w, cap(toks[i].w, P.they));
             // Frage-Umstellung: „are they“ → „is he“
             const pv = low(i - 1);
@@ -104,11 +136,11 @@
             if (j < toks.length && !/[.!?;:,"“”]/.test(text.slice(toks[i].i, toks[j].i))) {
               const v = low(j);
               if (AUX[v]) out[j] = wrap(toks[j].w, cap(toks[j].w, AUX[v].replace("'", toks[j].w.includes('’') ? '’' : "'")));
-              else if (!KEEP.has(v) && !/ed$/.test(v) && /^[a-z]+$/.test(v) && v.length > 1) out[j] = wrap(toks[j].w, cap(toks[j].w, conj(v)));
+              else if (!KEEP.has(v) && !/ed$/.test(v) && /^[a-z]+$/.test(v) && (v.length > 2 || IRR[v])) out[j] = wrap(toks[j].w, cap(toks[j].w, conj(v)));
             }
             continue;
           }
-          if (P[w] && w !== 'they' && w !== 's') {
+          if (P[w] && w !== 'they' && w !== 's' && !groupCtx(i)) {
             if (w === 'them' && /^(all|both|each|some|none|most|many|few|two|three|four|of)$/.test(low(i - 1)) && low(i - 1) !== '') {
               if (low(i - 1) === 'of' && /^(all|both|each|some|none|most|many|few|two|three|four|one|either|neither)$/.test(low(i - 2))) continue;
               if (low(i - 1) !== 'of') continue;
@@ -121,7 +153,7 @@
         segs.push(text.slice(pos));
         return segs;
       }
-      const rewriteText = (text, to) => segments(text, to).map(x => (Array.isArray(x) ? x[1] : x)).join('');
+      const rewriteText = (text, to, names) => segments(text, to, names).map(x => (Array.isArray(x) ? x[1] : x)).join('');
 
       // Wendet die Regel auf einen Kapitel-Block an. cfg: { names: [...], to: 'he'|'she', scope: 'near'|'all' }
       // Markiert jede Änderung als <span class="rw" data-o="original"> (für „Original anzeigen“)
@@ -139,7 +171,7 @@
           const walker = doc.createTreeWalker(b, 4 /* Text */);
           const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
           nodes.forEach(tn => {
-            const segs = segments(tn.nodeValue, cfg.to || 'he');
+            const segs = segments(tn.nodeValue, cfg.to || 'he', names);
             if (!segs.some(Array.isArray)) return;
             const frag = doc.createDocumentFragment();
             segs.forEach(x => {
