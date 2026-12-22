@@ -1,6 +1,6 @@
 # Royal Road als Buch
 
-Ein Userscript, das Kapitel auf [royalroad.com](https://www.royalroad.com) und Kapitel-Posts auf [Patreon](https://www.patreon.com) wie ein Buch darstellt: umblättern statt scrollen, Doppelseite auf breiten Bildschirmen, Serifenschrift, Sepia/Hell/Dunkel, nahtloser Wechsel ins nächste Kapitel und Weiterlesen auf einem anderen Gerät über Royal Roads „Continue Reading“.
+Ein Userscript, das Kapitel auf [royalroad.com](https://www.royalroad.com), [Scribble Hub](https://www.scribblehub.com) und Kapitel-Posts auf [Patreon](https://www.patreon.com) wie ein Buch darstellt: umblättern statt scrollen, Doppelseite auf breiten Bildschirmen, Serifenschrift, Sepia/Hell/Dunkel, nahtloser Wechsel ins nächste Kapitel und Weiterlesen auf einem anderen Gerät über Royal Roads „Continue Reading“.
 
 ## Installation
 
@@ -22,6 +22,12 @@ Updates kommen danach automatisch: Die Erweiterungen prüfen diese Adresse regel
 - Blättern: rechts/links tippen, wischen oder ← →. Mitte antippen blendet die Leisten ein und aus.
 - Tablet/Handy: kurz nach unten scrollen, dann füllt das Buch den Bildschirm. Kräftig nach unten ziehen führt zurück zum Rand oben.
 - Kommst du nach dem Lesen auf einem anderen Gerät zurück, springt der Buchmodus zum dort zuletzt gelesenen Kapitel (mit „Zurück“-Knopf).
+
+## Scribble Hub
+
+- Auf jeder Kapitelseite erscheint unten mittig **📖 Buchmodus**; Vor/Zurück und Blättern über das Kapitelende ohne Neuladen.
+- Autorennotizen stehen dezent abgesetzt vor bzw. nach dem Kapitel.
+- Lesestand im Browser des Geräts; auf der Seite der Geschichte bringt dich **📖 Weiterlesen: …** zum nächsten Kapitel.
 
 ## Patreon
 

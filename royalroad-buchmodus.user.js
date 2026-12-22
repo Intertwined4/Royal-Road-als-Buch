@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         Royal Road Buchmodus
 // @namespace    rr-buchmodus
-// @version      3.4
-// @description  Liest Royal-Road-Kapitel und Patreon-Kapitel wie ein Buch: umblättern, Doppelseite, Serifenschrift, Sepia/Dunkel, Bilder, nahtlos ins nächste Kapitel, Lesestand.
+// @version      3.5
+// @description  Liest Kapitel auf Royal Road, Scribble Hub und Patreon wie ein Buch: umblättern, Doppelseite, Serifenschrift, Sepia/Dunkel, Bilder, nahtlos ins nächste Kapitel, Lesestand.
 // @match        https://www.royalroad.com/fiction/*/chapter/*
 // @match        https://royalroad.com/fiction/*/chapter/*
 // @match        https://www.patreon.com/*
+// @match        https://www.scribblehub.com/read/*
+// @match        https://www.scribblehub.com/series/*
 // @homepageURL  https://github.com/Intertwined4/Royal-Road-als-Buch
 // @updateURL    https://raw.githubusercontent.com/Intertwined4/Royal-Road-als-Buch/main/royalroad-buchmodus.user.js
 // @downloadURL  https://raw.githubusercontent.com/Intertwined4/Royal-Road-als-Buch/main/royalroad-buchmodus.user.js
@@ -298,24 +300,44 @@
       return c;
     }
 
+    // Bausteine der Kapitelseiten je Webseite
+    const DOMSITE = /(^|\.)scribblehub\.com$/.test(location.hostname) || document.documentElement.dataset.rrSite === 'scribblehub' ? {
+      name: 'scribblehub', content: '#chp_raw', title: '.chapter-title', fic: '.chp_byauthor a, .wi_breadcrumb a[href*="/series/"]',
+      next: 'a.btn-next', prev: 'a.btn-prev', notes: '.wi_authornotes', noteBody: '.wi_authornotes_body',
+      ids: url => ({ id: (url.match(/\/chapter\/(\d+)/) || [])[1], series: (url.match(/\/read\/(\d+)/) || [])[1] }),
+    } : {
+      name: 'royalroad', content: '.chapter-inner.chapter-content, .chapter-content', title: '.fic-header h1, h1', fic: '.fic-header h2',
+      next: 'next chapter', prev: 'previous chapter', notes: '.author-note-portlet', noteBody: '.author-note',
+    };
+
     function extract(doc, live, url) {
-      const content = doc.querySelector('.chapter-inner.chapter-content, .chapter-content');
+      const C = DOMSITE, content = doc.querySelector(C.content);
       if (!content) return null;
       const hs = hiddenSelectors(doc);
-      const nav = word => {
-        const a = [...doc.querySelectorAll('a')].find(el => txt(el).toLowerCase().includes(word) && el.getAttribute('href') &&
-          !el.hasAttribute('disabled') && !el.classList.contains('disabled'));
-        return a ? new URL(a.getAttribute('href'), url).href : null;
+      const plain = u => u.replace(/[#?].*$/, '').replace(/\/$/, '');
+      const nav = key => {
+        const a = /^a\./.test(key) ? [...doc.querySelectorAll(key)].find(el => el.getAttribute('href') && !el.classList.contains('disabled'))
+          : [...doc.querySelectorAll('a')].find(el => txt(el).toLowerCase().includes(key) && el.getAttribute('href') &&
+            !el.hasAttribute('disabled') && !el.classList.contains('disabled'));
+        const u = a && new URL(a.getAttribute('href'), url).href;
+        return u && plain(u) !== plain(url) ? u : null; // Scribble Hub: „Previous“ auf Kapitel 1 zeigt auf sich selbst
       };
-      const notes = [...doc.querySelectorAll('.author-note-portlet')];
-      const before = n => !!(n.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING);
-      const note = n => cleanClone(n.querySelector('.author-note') || n, live, hs, url);
+      // Autorennotizen: bei Royal Road neben dem Text, bei Scribble Hub mitten im Textbereich
+      const notes = [...doc.querySelectorAll(C.notes)];
+      const textBefore = n => { const r = doc.createRange(); r.setStart(content, 0); r.setEndBefore(n); return !!r.toString().trim(); };
+      const before = n => content.contains(n) ? !textBefore(n) : !!(n.compareDocumentPosition(content) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const note = n => cleanClone(n.querySelector(C.noteBody) || n, live, hs, url);
+      const body = cleanClone(content, live, hs, url);
+      body.querySelectorAll(C.notes).forEach(n => n.remove());
+      const ids = C.ids ? C.ids(url) : {};
       return {
         url, docTitle: doc.title,
-        chapTitle: txt(doc.querySelector('.fic-header h1')) || txt(doc.querySelector('h1')) || doc.title,
-        ficTitle: txt(doc.querySelector('.fic-header h2')),
-        nextUrl: nav('next chapter'), prevUrl: nav('previous chapter'),
-        before: notes.filter(before).map(note), body: cleanClone(content, live, hs, url), after: notes.filter(n => !before(n)).map(note),
+        chapTitle: txt(doc.querySelector(C.title)) || doc.title,
+        ficTitle: txt(doc.querySelector(C.fic)),
+        nextUrl: nav(C.next), prevUrl: nav(C.prev),
+        before: notes.filter(before).map(note), body, after: notes.filter(n => !before(n)).map(note),
+        // Lesestand im Browser (Scribble Hub hat kein „Continue Reading“ zum Abfragen)
+        id: ids.id, seriesKey: ids.series ? 'sh' + ids.series : undefined,
       };
     }
 
@@ -342,7 +364,7 @@
       latest() {
         const p = Object.values(progress.all()).sort((x, y) => (y.t || 0) - (x.t || 0))[0];
         if (!p || !p.url) return null;
-        return p.read.includes(p.id) && p.nextUrl ? { url: p.nextUrl, title: p.nextTitle } : { url: p.url, title: p.title };
+        return p.read.includes(p.id) && p.nextUrl ? { url: p.nextUrl, title: p.nextTitle || 'nach „' + p.title + '“' } : { url: p.url, title: p.title };
       },
     };
     const visit = d => d.seriesKey && progress.put(d.seriesKey, p => Object.assign(p, { id: d.id, url: d.url, title: d.chapTitle,
@@ -453,7 +475,7 @@
       };
     })();
 
-    const SITE = /(^|\.)patreon\.com$/.test(location.hostname) || document.documentElement.dataset.rrSite === 'patreon' ? 'patreon' : 'royalroad';
+    const SITE = /(^|\.)patreon\.com$/.test(location.hostname) || document.documentElement.dataset.rrSite === 'patreon' ? 'patreon' : DOMSITE.name;
     const site = SITE === 'patreon' ? patreon : royalroad;
     let startUrl = location.href, cur = null, rendered = null;
 
@@ -1054,7 +1076,8 @@
       if (cur) { open(); if (fsOK && s.view === 'fs') enterFs(); }
       else if (fab.dataset.url) { flag('start'); location.href = fab.dataset.url; }
     });
-    if (SITE === 'patreon') Object.assign(fab.style, { right: 'auto', left: '50%', transform: 'translateX(-50%)' }); // unten rechts sitzt Patreons Sammlungsfenster
+    // unten rechts sitzen Patreons Sammlungsfenster bzw. Scribble Hubs Hochscroll-Knopf
+    if (SITE !== 'royalroad') Object.assign(fab.style, { right: 'auto', left: '50%', transform: 'translateX(-50%)' });
     document.body.appendChild(fab);
     async function refresh() {
       startUrl = location.href;
@@ -1062,7 +1085,7 @@
       cur = await tryDo(() => site.init(), Promise.resolve(null)).catch(e => { problem = 'Patreon-Daten nicht geladen (' + e + ')'; return null; });
       // Hinweis auf Kapitelseiten, wenn es nicht geklappt hat – damit man sieht, woran es liegt
       if (!cur && !problem && SITE === 'patreon' && site.isPost() && /\b(chapter|ch\.?|kapitel)\s*\d+/i.test(document.title)) problem = 'kein Kapiteltext gefunden (gesperrt?)';
-      const resume = !cur && SITE === 'patreon' ? progress.latest() : null;
+      const resume = !cur && SITE !== 'royalroad' ? progress.latest() : null;
       fab.textContent = cur ? '📖 Buchmodus' : problem ? '⚠︎ Buchmodus: ' + problem : resume ? '📖 Weiterlesen: ' + resume.title : '';
       fab.title = cur ? 'Buchmodus öffnen (B)' : problem || (resume ? resume.title : '');
       fab.dataset.url = !problem && resume ? resume.url : '';
