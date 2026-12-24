@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Royal Road Buchmodus
 // @namespace    rr-buchmodus
-// @version      3.5
+// @version      3.6
 // @description  Liest Kapitel auf Royal Road, Scribble Hub und Patreon wie ein Buch: umblättern, Doppelseite, Serifenschrift, Sepia/Dunkel, Bilder, nahtlos ins nächste Kapitel, Lesestand.
 // @match        https://www.royalroad.com/fiction/*/chapter/*
 // @match        https://royalroad.com/fiction/*/chapter/*
@@ -36,6 +36,7 @@
     const FONTS = ['"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif',
       'Georgia,"Times New Roman",serif', 'system-ui,-apple-system,"Segoe UI",Roboto,sans-serif'];
     const THEMES = ['sepia', 'light', 'dark'];
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
     const isTouch = matchMedia('(pointer: coarse)').matches || (navigator.maxTouchPoints > 1 && /Macintosh|iPad/.test(navigator.userAgent));
     const fsOK = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
     const defaults = { open: false, mode: 'paged', theme: 'sepia', font: 0, spread: 'auto', view: 'dock', // view: 'dock' | 'fs'
@@ -560,6 +561,9 @@
     .sp-hint b { display: block; text-align: center; font-size: 20px; line-height: 1; margin-top: 4px; animation: nudge 1.6s ease-in-out infinite; }
     @keyframes nudge { 50% { transform: translateY(5px); } }
     .wrap.dock .reader { position: relative; height: 100vh; height: 100lvh; transition: transform .25s ease; }
+    .wrap.dock.dvh .reader { height: 100dvh; } /* Android: Buch passt sich an, falls die Adressleiste stehen bleibt */
+    .tail { display: none; }
+    .wrap.dock .tail { display: block; height: 96px; } /* angedockt nicht am Seitenende: dort holt Firefox die Leiste zurück */
     .wrap.dock .reader.dragging { transition: none; }
     .pull { position: absolute; left: 0; right: 0; top: -54px; height: 54px; display: flex; align-items: center; justify-content: center;
       color: var(--muted); pointer-events: none; }
@@ -668,11 +672,13 @@
             <div class="row"><button type="button" class="rw-save">Übernehmen</button></div>
           </div>
           </div>
+          <div class="tail"></div>
         </div>`;
       $ = sel => root.querySelector(sel);
       btn = a => bar.querySelector(`[data-a="${a}"]`);
       [wrap, reader, bar, foot, viewport, clip, pages, pullEl] = ['.wrap', '.reader', '.bar', '.foot', '.viewport', '.clip', '.pages', '.pull'].map($);
       if (!fsOK) btn('fs').style.display = 'none';
+      if (!isIOS) wrap.classList.add('dvh');
 
       root.addEventListener('click', e => { const b = e.target.closest('button[data-a]'); if (b) act(b.dataset.a); });
       // Textanpassung
@@ -740,7 +746,11 @@
         wheelLock = now; e.deltaY > 0 ? next() : prev();
       }, { passive: false });
       clip.addEventListener('scroll', () => { if (s.mode === 'scroll') updateInfo(); }, { passive: true });
-      let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => isOpen && layout(true), 150); });
+      let rt, lastH = 0;
+      const relayout = () => { clearTimeout(rt); rt = setTimeout(() => isOpen && layout(true), 150); };
+      window.addEventListener('resize', relayout);
+      // Höhe ändert sich auch ohne resize-Ereignis (Adressleiste ein/aus bei 100dvh)
+      if (window.ResizeObserver) new ResizeObserver(() => { const h = viewport.clientHeight; if (h && h !== lastH) { lastH = h; relayout(); } }).observe(viewport);
 
       const onFs = () => {
         if (!fsEl() && !closing && isOpen) { s.view = 'dock'; save(); } // selbst verlassen: nicht wieder erzwingen
